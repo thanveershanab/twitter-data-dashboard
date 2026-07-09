@@ -225,6 +225,53 @@ def load_sample_data(n=800, seed=42, save_to_csv=False, path="data/sample_tweets
 
     return df
 
+
+def _pick_column(df, aliases):
+    normalized = {str(c).strip().lower(): c for c in df.columns}
+    for alias in aliases:
+        if alias in normalized:
+            return normalized[alias]
+    return None
+
+
+def normalize_xquik_csv(df):
+    """Map a Xquik CSV export into the dashboard tweet schema."""
+    if df.empty:
+        raise ValueError("CSV has no rows.")
+
+    content_col = _pick_column(df, ["content", "text", "tweet_text", "full_text"])
+    date_col = _pick_column(df, ["date", "created_at", "createdat", "timestamp", "time"])
+    if content_col is None:
+        raise ValueError("CSV needs a content, text, tweet_text, or full_text column.")
+    if date_col is None:
+        raise ValueError("CSV needs a date, created_at, timestamp, or time column.")
+
+    id_col = _pick_column(df, ["id", "tweet_id", "tweetid"])
+    user_col = _pick_column(df, ["user", "username", "author", "screen_name"])
+    followers_col = _pick_column(df, ["followers", "followers_count", "follower_count"])
+    like_col = _pick_column(df, ["likecount", "like_count", "likes", "favorite_count"])
+    retweet_col = _pick_column(df, ["retweetcount", "retweet_count", "retweets"])
+    reply_col = _pick_column(df, ["replycount", "reply_count", "replies"])
+    lang_col = _pick_column(df, ["lang", "language"])
+
+    out = pd.DataFrame({
+        "id": df[id_col].astype(str) if id_col else [f"xquik_{i + 1}" for i in range(len(df))],
+        "date": pd.to_datetime(df[date_col], errors="coerce"),
+        "content": df[content_col].fillna("").astype(str),
+        "user": df[user_col].fillna("xquik_export").astype(str) if user_col else "xquik_export",
+        "followers": pd.to_numeric(df[followers_col], errors="coerce").fillna(0).astype(int) if followers_col else 0,
+        "likeCount": pd.to_numeric(df[like_col], errors="coerce").fillna(0).astype(int) if like_col else 0,
+        "retweetCount": pd.to_numeric(df[retweet_col], errors="coerce").fillna(0).astype(int) if retweet_col else 0,
+        "replyCount": pd.to_numeric(df[reply_col], errors="coerce").fillna(0).astype(int) if reply_col else 0,
+        "lang": df[lang_col].fillna("en").astype(str) if lang_col else "en",
+    })
+    out = out[out["content"].str.strip().astype(bool)]
+    out = out.dropna(subset=["date"]).reset_index(drop=True)
+    if out.empty:
+        raise ValueError("CSV has no rows with text and parseable dates.")
+    out["date"] = out["date"].dt.strftime("%Y-%m-%dT%H:%M:%S")
+    return out
+
 # -------------------------------------------------------------------
 # Text Cleaning & Feature Extraction
 # -------------------------------------------------------------------
@@ -381,6 +428,20 @@ if page == "Data":
             st.dataframe(df_processed[["date","clean","sentiment","likeCount","retweetCount"]].head(200))
 
     with col3:
+        uploaded = st.file_uploader("Upload Xquik CSV export", type=["csv"])
+        if uploaded is not None:
+            try:
+                df_raw = normalize_xquik_csv(pd.read_csv(uploaded))
+                df_processed = extract_features(df_raw)
+                st.session_state["df_raw"] = df_raw
+                st.session_state["df"] = df_processed
+                st.session_state["daily"] = aggregate_daily(df_processed)
+                st.success(f"Loaded {len(df_raw)} Xquik CSV rows.")
+                st.subheader("Xquik CSV sample")
+                st.dataframe(df_processed[["date","clean","sentiment","likeCount","retweetCount"]].head(200))
+            except Exception as e:
+                st.error(f"Failed to load Xquik CSV: {e}")
+
         # optional: try to load a CSV if present (common locations)
         csv_paths = ["data/sample_tweets.csv", "/mnt/data/sample data.csv"]
         available = [p for p in csv_paths if os.path.exists(p)]
@@ -472,5 +533,4 @@ elif page == "Regression":
                     st.bar_chart(fi_df.set_index("feature")["importance"])
                 except Exception:
                     st.info("Couldn't compute feature importances (model issue).")
-
 
